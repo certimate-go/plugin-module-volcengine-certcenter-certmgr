@@ -2,8 +2,11 @@ package volcenginecertcenter
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/samber/lo"
 	vecertificateservice "github.com/volcengine/volcengine-go-sdk/service/certificateservice"
@@ -11,6 +14,7 @@ import (
 	vesession "github.com/volcengine/volcengine-go-sdk/volcengine/session"
 
 	"github.com/certimate-go/certimate/pkg/core"
+	xcertx509 "github.com/certimate-go/certimate/pkg/utils/cert/x509"
 )
 
 type (
@@ -63,6 +67,15 @@ func (c *Certmgr) SetLogger(logger *slog.Logger) {
 }
 
 func (c *Certmgr) Upload(ctx context.Context, certPEM, privkeyPEM string) (*UploadResult, error) {
+	block, _ := pem.Decode([]byte(certPEM))
+	if block == nil || block.Type != "CERTIFICATE" {
+		return nil, fmt.Errorf("failed to parse certificate file: expected a PEM certificate")
+	}
+	certX509, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse certificate file: %w", err)
+	}
+
 	importCertificateReq := &vecertificateservice.ImportCertificateInput{
 		ProjectName: lo.EmptyableToPtr(c.config.ProjectName),
 		CertificateInfo: &vecertificateservice.CertificateInfoForImportCertificateInput{
@@ -70,6 +83,7 @@ func (c *Certmgr) Upload(ctx context.Context, certPEM, privkeyPEM string) (*Uplo
 			PrivateKey:       ve.String(privkeyPEM),
 		},
 		Repeatable: ve.Bool(false),
+		Tag:        ve.String(formatCertificateTag(certX509)),
 	}
 	importCertificateResp, err := c.sdkClient.ImportCertificateWithContext(ctx, importCertificateReq)
 	c.logger.Debug("sdk request 'certificateservice.ImportCertificate'")
@@ -92,6 +106,16 @@ func (c *Certmgr) Upload(ctx context.Context, certPEM, privkeyPEM string) (*Uplo
 	return &UploadResult{
 		CertId: sslId,
 	}, nil
+}
+
+// 按“域名-证书到期时间”生成证书标签。
+func formatCertificateTag(cert *x509.Certificate) string {
+	domain := xcertx509.GetSubjectCommonName(cert)
+	if domain == "" {
+		domain = "unknown"
+	}
+
+	return fmt.Sprintf("certimate-%s-%s", domain, cert.NotAfter.Local().Format(time.DateTime))
 }
 
 func (c *Certmgr) Replace(ctx context.Context, certIdOrName string, certPEM, privkeyPEM string) (*ReplaceResult, error) {
