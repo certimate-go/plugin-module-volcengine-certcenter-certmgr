@@ -1,11 +1,17 @@
 package volcenginecertcenter
 
 import (
+	"crypto/ed25519"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/volcengine/volcengine-go-sdk/service/certificateservice"
 	ve "github.com/volcengine/volcengine-go-sdk/volcengine"
@@ -13,6 +19,23 @@ import (
 )
 
 func TestUploadCertificate(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "example.com"},
+		NotBefore:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		NotAfter:     time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC),
+	}
+	der, err := x509.CreateCertificate(nil, cert, cert, pub, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	wantTag := "certimate-example.com-" + cert.NotAfter.Local().Format(time.DateTime)
+
 	for _, scenario := range []struct {
 		name   string
 		result map[string]string
@@ -34,7 +57,8 @@ func TestUploadCertificate(t *testing.T) {
 				}
 				if request.Repeatable == nil || *request.Repeatable ||
 					ve.StringValue(request.ProjectName) != "test-project" || request.CertificateInfo == nil ||
-					ve.StringValue(request.CertificateInfo.CertificateChain) != "test-cert" ||
+					ve.StringValue(request.CertificateInfo.CertificateChain) != certPEM ||
+					ve.StringValue(request.Tag) != wantTag ||
 					ve.StringValue(request.CertificateInfo.PrivateKey) != "test-key" {
 					t.Error("unexpected upload payload or duplicate policy")
 				}
@@ -55,7 +79,7 @@ func TestUploadCertificate(t *testing.T) {
 				t.Fatal(err)
 			}
 			manager.sdkClient = certificateservice.New(session, config)
-			result, err := manager.Upload(t.Context(), "test-cert", "test-key")
+			result, err := manager.Upload(t.Context(), certPEM, "test-key")
 			if scenario.wantID == "" {
 				if err == nil || !strings.Contains(err.Error(), "empty certificate id") || result != nil {
 					t.Fatalf("expected an empty ID to fail, got %v, %v", result, err)
@@ -66,5 +90,12 @@ func TestUploadCertificate(t *testing.T) {
 				t.Fatalf("upload returned %v, %v, want %q", result, err, scenario.wantID)
 			}
 		})
+	}
+}
+
+func TestUploadRejectsInvalidCertificate(t *testing.T) {
+	manager := &Certmgr{}
+	if result, err := manager.Upload(t.Context(), "invalid", "test-key"); err == nil || !strings.Contains(err.Error(), "failed to parse certificate") || result != nil {
+		t.Fatalf("invalid certificate returned %v, %v", result, err)
 	}
 }
